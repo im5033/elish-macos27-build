@@ -26,6 +26,15 @@
 | 触摸 | Novatek NT36532 | Novatek NT36523（SPI QUPv3 SE4, IRQ TLMM 39, 无 reset GPIO） |
 | UEFI | `uefi-pipa` | `uefi-pipa @ 1f6a1520` + `elish-XNU/elish-uefi` 覆盖层 |
 
+## 2026-12-31 `pipa` 12-30 拼裝狀態（分支 `merge/pipa-2026-12-31`）
+
+> **HOST-STAGED ONLY：尚未編譯，也尚未在 `elish` 真機開機過。** 完整來源、已併／延後清單、驗證結果與下一步見 [`docs/MERGE-2026-12-31.md`](docs/MERGE-2026-12-31.md)。
+
+- XNU patch series 已併入 pipa 12-30 的 `03`/`07` 更新、新增 `15`/`16`/`17`，保留 elish 專屬 `12`/`13`/`14`（commit `30e9f63`），`check_xnu.py` → **190 / 190 patches applied**。
+- `package/BootRamoops.c` 取 pipa 12-30 通用 bring-up 改進（`msg_busy`、SPMI warm reset、halt/panic → fastboot、PON 診斷、`ramoops-quiet` 顯式覆寫 `pipa-perf`），但保留 elish 預設 quiet off 與 telemetry 週期；未引入 elish pinned 驅動不存在的 pipa 計數器符號。
+- 保留 elish 目前較新或客製的 SwPac、Wi-Fi/Airport、LegacyDisplayProbe、BootWatchdogPolicy、GpuProbe、顯示建置流程與 `board.toml`；pipa-only 驅動未引入。其餘 pipa-lyon 改進列於拼裝紀錄的延後清單。
+- 離線驗證：ADT 生成、SW-PAC Tier 1 指令/容器測試、XNU 190/190 通過；rootfs 測試與 UEFI audit 因 Windows symlink 權限／上層 `elish-uefi` 缺檔而受阻（環境因素），完整編譯需 `macos-26` CI 或真 Mac。
+
 ## 已在本机通过的验证
 
 运行 `python3 scripts/check-elish-macos27.py` 可复现全部离线测试：
@@ -34,7 +43,7 @@
 - `make-elish-macos-adt.py --ipad-identity --verify` 生成并校验 `iPad7,1` / `xiaomi,elish` 设备树（`13,452` 字节）
 - Tier 1 静态 ARM64e PAC/LRCPC/PSTATE 重写器与 rootfs 管线（15 + 3 项测试）
 - Tier 2/Tier 3 软件 PAC C11 宿主机测试（使用本机 Apple Clang 21 `-std=c11 -O2 -Wall -Wextra -Werror` 编译并运行通过）
-- **完整 181 个 `xnu-12377.121.6` 补丁实测应用：181 / 181 通过，0 失败**（基于固定提交 `ac9718fb1af618d5ce8678d0dc6e8a58f252216f`；已修复 `patches/xnu-12377/07-trace-gpubundles-open-cs.patch` 在 `IOUserClient.cpp:6695` 与 `unixnu_note_uc_call` 的 1 处上下文冲突）
+- **完整 `xnu-12377.121.6` 补丁实测应用：`190 / 190` 通过，0 失败**（基于固定提交 `ac9718fb1af618d5ce8678d0dc6e8a58f252216f`；`pipa` 12-30 合併後新增 `15`/`16`/`17` 並更新 `03`/`07`，保留 elish `12`/`13`/`14`）
 - `elish` 硬件驱动已归档到 `drivers/ShengUfs/` 与 `package/elish-hw/`（NT36523 触摸、PM8150 按键、KTZ8866 背光、QCA6390 射频、Adreno 650 GMU）
 - 已提供 GitHub Actions `macos-26` Apple Silicon 云端构建工作流 `.github/workflows/macos-build.yml`（可替代本机安装完整 Xcode）
 
