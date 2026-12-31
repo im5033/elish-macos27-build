@@ -4,6 +4,9 @@ out/
 .cache/
 *.o
 *.a
+*.so
+*.dylib
+*.macho
 *.adt
 *.dtb
 *.img
@@ -16,3 +19,36 @@ out/
 __pycache__/
 *.pyc
 .DS_Store
+Thumbs.db
+
+# Local scratch / backup files
+*.bak
+*.bak-*
+*.orig
+*.rej
+*.tmp
+*.log
+*.terminal
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Secrets and signing material (never commit)
+*.p12
+*.pem
+*.key
+*.mobileprovision
+*.provisionprofile
+id_rsa*
+.env
+local.toml
+unixnu.local.toml
+account.json
+platform-seed
+
+# Compiled host test executables
+a.out
+package/*Tests
+!*Tests.c

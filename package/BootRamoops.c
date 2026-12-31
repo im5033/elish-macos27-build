@@ -114,7 +114,7 @@ static char last_byte = '\n';                   // the zone's last byte written,
 static u32 user_faults;
 static volatile u32 *ps_hold, *imem;            // the restart's registers, mapped by boot_progress_start
 static u32 restart_after, panic_restart_after = 10, restart_crashes;
-static u32 ramoops_quiet;                       // opt-in (default 0): ramoops-quiet=1 or pipa-perf=1
+static u32 ramoops_quiet;                       // opt-in (default 0 on elish): ramoops-quiet=1 or pipa-perf=1
 static volatile u32 ui_crashes;                 // SpringBoard and backboardd exits by a crash signal
 // Written by the panic screen (patch-xnu-entry-probe.py resolves the symbol), 256 bytes, the first panic's message.
 char boot_progress_panic_text[256];
@@ -163,20 +163,25 @@ static void line(const char *prefix, const char *text) {
 }
 
 // The message buffer's text written since the previous pass (msg_bufx is its next write position); the first pass takes it all.
+static volatile int msg_busy;
 static void messages(void) {
   static int last = -1;
+  for (u32 spin = 0; spin < 1000000U && __atomic_exchange_n(&msg_busy, 1, __ATOMIC_ACQUIRE); ++spin) {}
   struct msgbuf *m = msgbufp;
-  if (!m || !m->msg_bufc || m->msg_size <= 0) return;
-  const int size = m->msg_size, x = m->msg_bufx;
-  if (x < 0 || x >= size) return;
-  if (last < 0) last = (x + 1) % size;
-  const int n = (x - last + size) % size;
-  if (last + n <= size) put(m->msg_bufc + last, (unsigned)n);
-  else {
-    put(m->msg_bufc + last, (unsigned)(size - last));
-    put(m->msg_bufc, (unsigned)(n - (size - last)));
+  if (m && m->msg_bufc && m->msg_size > 0) {
+    const int size = m->msg_size, x = m->msg_bufx;
+    if (x >= 0 && x < size) {
+      if (last < 0) last = (x + 1) % size;
+      const int n = (x - last + size) % size;
+      if (last + n <= size) put(m->msg_bufc + last, (unsigned)n);
+      else {
+        put(m->msg_bufc + last, (unsigned)(size - last));
+        put(m->msg_bufc, (unsigned)(n - (size - last)));
+      }
+      last = x;
+    }
   }
-  last = x;
+  __atomic_store_n(&msg_busy, 0, __ATOMIC_RELEASE);
 }
 
 // The panic message, once the panic screen has copied it. From the thread (other CPUs running) the text is still being written
@@ -471,6 +476,10 @@ static u64 smc3(u64 function, u64 a1, u64 a2, u64 a3) {
 // masked; it does not return.
 __attribute__((noreturn)) static void restart_into_fastboot(void) {
   __asm__ volatile("msr daifset, #3" ::: "memory");
+  if (ponObserver && ponChannel) {
+    (void)spmi_update8(ponObserver, ponChannel, PON_SOFT_RB_SPARE, 0xFE, PON_REASON_BOOTLOADER);
+    (void)spmi_warm_reset(ponObserver, ponChannel, PON_PS_HOLD_RST_CTL);
+  }
   if (ps_hold && imem) {
     *imem = RESTART_BOOTLOADER;
     __asm__ volatile("dsb sy" ::: "memory");
@@ -700,8 +709,11 @@ static void batch2_bt_audio_status(void) {
   }
   if (&native_display_row) log_row_on_change("display: ", native_display_row, last_display, sizeof last_display);
   if (&native_dp_row) log_row_on_change("dp: ", native_dp_row, last_dp, sizeof last_dp);
-  if (&native_swpac_patcher_row) log_row_on_change("swpac-rw: ", native_swpac_patcher_row, last_swpac_rw, sizeof last_swpac_rw);
-  if (&pipa_swpac_row) log_row_on_change("", pipa_swpac_row, last_swpac, sizeof last_swpac);
+  static u32 swpac_div;
+  if ((++swpac_div % 200U) == 0U) {
+    if (&native_swpac_patcher_row) log_row_on_change("swpac-rw: ", native_swpac_patcher_row, last_swpac_rw, sizeof last_swpac_rw);
+    if (&pipa_swpac_row) log_row_on_change("", pipa_swpac_row, last_swpac, sizeof last_swpac);
+  }
   if (&pipa_camera_row) log_row_on_change("camera: ", pipa_camera_row, last_camera, sizeof last_camera);
   if (&native_hakios_metal_row) log_row_on_change("hakios-metal: ", native_hakios_metal_row, last_hakios_metal, sizeof last_hakios_metal);
 }
@@ -1437,6 +1449,23 @@ void boot_progress_panic_hook(void) {
   restart_into_fastboot();
 }
 
+extern int (*PE_halt_restart)(unsigned int type) __attribute__((weak_import));
+
+static int ramoops_halt_restart(unsigned int type) {
+  __asm__ volatile("msr daifset, #3" ::: "memory");
+  const unsigned long lr = (unsigned long)__builtin_return_address(0);
+  for (u32 spin = 0; spin < 1000000U && __atomic_load_n(&lock, __ATOMIC_ACQUIRE); ++spin) {}
+  __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+  if (zone) messages();
+  char text[96];
+  snprintf(text, sizeof text, "type=%u lr=0x%lx", type, lr);
+  line("PE_halt_restart: ", text);
+  if (type <= 2U || type == 4U || type == 6U) {
+    restart_into_fastboot();
+  }
+  return -1;
+}
+
 void boot_progress_init(void) {line("", "boot_progress_init (stages kept until the ramoops zone is mapped)");}
 
 void boot_progress_start(void) {
@@ -1452,18 +1481,44 @@ void boot_progress_start(void) {
   PE_parse_boot_argn("pipa-panic-restart-after", &panic_restart_after, sizeof panic_restart_after);
   PE_parse_boot_argn("pipa-restart-crashes", &restart_crashes, sizeof restart_crashes);
   u32 quiet_arg = 0, perf_arg = 0;
-  PE_parse_boot_argn("ramoops-quiet", &quiet_arg, sizeof quiet_arg);
+  /* An explicit ramoops-quiet= wins over pipa-perf: pass ramoops-quiet=0 to keep the
+   * perf preset and still record periodic telemetry in LOG.BIN (pipa 2026-12-30).
+   * elish keeps the opt-in default (quiet off when neither argument is given). */
+  int quiet_present = PE_parse_boot_argn("ramoops-quiet", &quiet_arg, sizeof quiet_arg) ? 1 : 0;
   PE_parse_boot_argn("pipa-perf", &perf_arg, sizeof perf_arg);
-  ramoops_quiet = (quiet_arg == 1U || perf_arg == 1U) ? 1U : 0U;
+  ramoops_quiet = quiet_present ? (quiet_arg == 1U ? 1U : 0U) : (perf_arg == 1U ? 1U : 0U);
   if (ramoops_quiet) line("ramoops: ", "quiet mode active (2000 ms flush, periodic telemetry suppressed, crash/panic dumps preserved)");
   u32 pon = prepare_warm_fastboot();
   ps_hold = (volatile u32 *)ml_io_map(PS_HOLD, 0x1000);
   volatile u8 *imem_page = (volatile u8 *)ml_io_map(IMEM_RESTART_REASON & ~0xFFFUL, 0x1000);
   imem = imem_page ? (volatile u32 *)(imem_page + (IMEM_RESTART_REASON & 0xFFF)) : 0;
+  if (imem) {
+    *imem = RESTART_BOOTLOADER;
+    __asm__ volatile("dsb sy" ::: "memory");
+  }
   char text[128];
   snprintf(text, sizeof text, "PON 0x%x (%s), PS_HOLD %s, after %u s, after a panic %u s", pon, pon ? "not prepared" : "warm, bootloader",
            ps_hold && imem ? "mapped" : "NOT mapped", restart_after, panic_restart_after);
   line("restart into fastboot: ", text);
+  if (ponObserver) {
+    u8 pr1=0, wr1=0, po1=0, po2=0, sr1=0, f1=0, f2=0, s3=0;
+    spmi_read8(ponObserver, 0x08, &pr1);
+    spmi_read8(ponObserver, 0x0A, &wr1);
+    spmi_read8(ponObserver, 0x0C, &po1);
+    spmi_read8(ponObserver, 0x0D, &po2);
+    spmi_read8(ponObserver, 0x0E, &sr1);
+    spmi_read8(ponObserver, 0xC8, &f1);
+    spmi_read8(ponObserver, 0xC9, &f2);
+    spmi_read8(ponObserver, 0xCA, &s3);
+    char ptext[128];
+    snprintf(ptext, sizeof ptext, "on=%02x warm=%02x poff=%02x/%02x soft=%02x fault=%02x/%02x s3=%02x imem=%s",
+             pr1, wr1, po1, po2, sr1, f1, f2, s3, imem ? "bootloader" : "no");
+    line("pon: ", ptext);
+  }
+  if (&PE_halt_restart && !PE_halt_restart) {
+    PE_halt_restart = ramoops_halt_restart;
+    line("halt: ", "BootRamoops PE_halt_restart -> fastboot");
+  }
   watchdog_start();
   snprintf(text, sizeof text, "about %u MHz (a counted loop against the counter)", cpu_mhz_estimate());
   line("boot cpu: ", text);
@@ -1485,7 +1540,14 @@ void boot_progress_bind(unsigned long base, unsigned width, unsigned height, uns
   (void)base; (void)width; (void)height; (void)rowbytes; (void)depth;
 }
 void boot_progress_putc(char c) {(void)c;}
-void boot_progress_stage(const char *text) {line("stage: ", text);}
+void boot_progress_stage(const char *text) {
+  if (text && text[0] == '!' && zone) {
+    for (u32 spin = 0; spin < 1000000U && __atomic_load_n(&lock, __ATOMIC_ACQUIRE); ++spin) {}
+    __atomic_store_n(&lock, 0, __ATOMIC_RELEASE);
+    messages();
+  }
+  line("stage: ", text);
+}
 void boot_progress_irq(u64 pc, u64 cpsr, u64 sp) {(void)pc; (void)cpsr; (void)sp;}
 void boot_progress_poll(void) {}
 
