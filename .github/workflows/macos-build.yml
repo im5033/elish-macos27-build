@@ -35,6 +35,11 @@ on:
         required: false
         default: "macos27-m4b2-kernel"
         type: string
+      upload_kernel_artifact:
+        description: "Upload compiled kernel.macho as a workflow artifact (for forks without PRIVATE_REPO_TOKEN; visibility follows the fork's repo visibility)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -298,6 +303,10 @@ jobs:
           GH_TOKEN: ${{ secrets.PRIVATE_REPO_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::notice::PRIVATE_REPO_TOKEN is not configured; skipping private release upload (use upload_kernel_artifact=true to download kernel.macho from the run artifacts)."
+            exit 0
+          fi
           KPATH="$(find out/elish/macos-27.3-26C5035r -name kernel.macho | head -1)"
           test -n "$KPATH" && test -f "$KPATH"
           ls -lh "$KPATH"
@@ -310,6 +319,14 @@ jobs:
               --prerelease
           fi
           gh release upload "$TAG" -R "$PRIVATE_REPO" --clobber "$KPATH"
+
+      - name: Upload compiled kernel.macho artifact (opt-in, for forks)
+        if: ${{ always() && inputs.upload_kernel_artifact }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: elish-kernel-macho
+          if-no-files-found: error
+          path: out/elish/macos-27.3-26C5035r/**/kernel.macho
 
       - name: Upload build logs and artifacts
         if: always()
