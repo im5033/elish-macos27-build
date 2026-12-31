@@ -122,7 +122,16 @@ class TestPrepareArm64eRootfs(unittest.TestCase):
 
         # 5. Non-Mach-O file and symlink (must be ignored safely!)
         (root / "etc/hosts").write_text("127.0.0.1 localhost\n")
-        (root / "usr/bin/demo_link").symlink_to("demo_tool")
+        self.symlink_supported = False
+        try:
+            (root / "usr/bin/demo_link").symlink_to("demo_tool")
+            self.symlink_supported = True
+        except OSError as exc:
+            # Windows without Developer Mode or SeCreateSymbolicLinkPrivilege returns
+            # WinError 1314. Keep the rest of the pipeline tests runnable there; POSIX
+            # failures still propagate so symlink coverage is never silently lost.
+            if sys.platform != "win32" or getattr(exc, "winerror", None) != 1314:
+                raise
 
     def test_dry_run_output_dir_parallel_verify_and_manifest(self):
         with tempfile.TemporaryDirectory() as td:
@@ -206,8 +215,10 @@ class TestPrepareArm64eRootfs(unittest.TestCase):
             self.assertEqual(m["totals"]["files_error"], 0)
             self.assertEqual(m["totals"]["files_modified"], 5)
             self.assertEqual(m["totals"]["rewritten_total"], 13)
-            # Symlink and non-Mach-O file remain untouched
-            self.assertTrue((rootfs / "usr/bin/demo_link").is_symlink())
+            # Symlink and non-Mach-O file remain untouched (symlink assertion only
+            # where the host allowed creating one in _populate_staging_rootfs).
+            if self.symlink_supported:
+                self.assertTrue((rootfs / "usr/bin/demo_link").is_symlink())
             self.assertEqual((rootfs / "etc/hosts").read_text(), "127.0.0.1 localhost\n")
             # Re-running in-place with verify is completely idempotent (0 rewrites)
             m2 = PIPE.prepare_rootfs(rootfs, dry_run=True, verify=True, jobs=2)
