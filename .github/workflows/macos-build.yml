@@ -1,3 +1,4 @@
+# Refresh workflow registration
 name: macOS UniXNU elish Build
 
 on:
