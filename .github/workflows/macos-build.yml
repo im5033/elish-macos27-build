@@ -1,4 +1,5 @@
 # Refresh workflow registration
+# Fork Actions: macos-build workflow inventory refresh.
 name: macOS UniXNU elish Build
 
 on:
