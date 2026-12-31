@@ -512,53 +512,22 @@ frames, and dyld Diagnostics error string).
 +	if (uap->fd == 2 && uap->nbyte > 0 && p != NULL) {
 +		char ws_comm[17] = {0};
 +		proc_selfname(ws_comm, sizeof(ws_comm));
-+		if (strncmp(ws_comm, "WindowServer", 12) == 0) {
++		if (strncmp(ws_comm, "WindowServer", 12) == 0 || strncmp(ws_comm, "Terminal", 8) == 0) {
 +			static volatile uint32_t ws_stderr_count = 0;
 +			uint32_t idx = __atomic_fetch_add(&ws_stderr_count, 1, __ATOMIC_RELAXED);
-+			if (idx < 24) {
++			if (idx < 512) {
 +				char ws_buf[161] = {0};
 +				size_t ws_len = uap->nbyte < 160 ? (size_t)uap->nbyte : 160;
 +				if (copyin(uap->cbuf, ws_buf, ws_len) == 0) {
 +					for (size_t k = 0; k < ws_len; ++k) {
 +						if ((unsigned char)ws_buf[k] < 0x20 || (unsigned char)ws_buf[k] >= 0x7f) ws_buf[k] = ' ';
 +					}
-+					printf("[ws-stderr %u/24] pid=%d %s\n", idx + 1, proc_pid(p), ws_buf);
++					printf("[ws-stderr %u/512] %s(%d) %s\n", idx + 1, ws_comm, proc_pid(p), ws_buf);
 +				}
 +			}
 +		}
 +	}
  	return write_internal(p, uap->fd, uap->cbuf, uap->nbyte, (off_t)-1, 0,
  	           NULL, retval);
- }
---- a/iokit/Kernel/IOUserClient.cpp
-+++ b/iokit/Kernel/IOUserClient.cpp
-@@ -6692,7 +6692,28 @@
- 		ret = externalMethod(selector, args);
- 	}
- 	ipcExit(defaultLocking ? (defaultLockingSingleThreadExternalMethod ? kIPCLockWrite : kIPCLockRead) : kIPCLockNone);
- 	unixnu_note_uc_call(this, selector, args, ret);
-+
-+	{
-+		const char *cname = getMetaClass() ? getMetaClass()->getClassName() : nullptr;
-+		if (cname && strnstr(cname, "IOMobileFramebuffer", 64) != nullptr) {
-+			char pname[32] = {};
-+			proc_selfname(pname, sizeof(pname));
-+			if (strncmp(pname, "WindowServer", 12) == 0) {
-+				static volatile uint32_t ws_iomfb_n = 0;
-+				uint32_t n = __atomic_fetch_add(&ws_iomfb_n, 1, __ATOMIC_RELAXED);
-+				if (n < 64 || (ret != kIOReturnSuccess && n < 128)) {
-+					IOLog("[ws-iomfb %u] sel=%u ret=0x%x inS=%u outS=%u inSt=%u outSt=%u async=%u\n",
-+					    n + 1, selector, (unsigned)ret,
-+					    args ? args->scalarInputCount : 0u,
-+					    args ? args->scalarOutputCount : 0u,
-+					    args ? (unsigned)args->structureInputSize : 0u,
-+					    args ? (unsigned)args->structureOutputSize : 0u,
-+					    (args && args->asyncWakePort != MACH_PORT_NULL) ? 1u : 0u);
-+				}
-+			}
-+		}
-+	}
- 
- 	return ret;
  }
 
