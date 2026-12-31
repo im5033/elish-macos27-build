@@ -713,7 +713,33 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
         objs.extend(a_objs)
         print(f'PASS: 26C5035r live QCA6390 Wi-Fi (PipaWifiPcie + PipaAirport + {len(a_objs)} ath11k/Ath12kWifi objects) staged')
 
+    # C compile recipe for generated C sources (GPU firmware blobs, weak defaults).
+    c_recipe_path = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
+    require(c_recipe_path.is_file(), f'missing C compile recipe: {c_recipe_path}')
+    cr = json.loads(c_recipe_path.read_text().strip().rstrip(','))
+
+    def cc_embed(c_src: Path, c_obj: Path):
+        ccmd = []
+        cargs = cr['arguments']
+        ci = 0
+        while ci < len(cargs):
+            cv = cargs[ci]
+            if cv == cr['file']:
+                ccmd.append(str(c_src))
+            elif cv in ('-o', '-MF', '-MT', '-MJ'):
+                if cv == '-o':
+                    ccmd += ['-o', str(c_obj)]
+                ci += 1
+            elif cv == '-Xclang' and ci + 1 < len(cargs) and cargs[ci + 1].startswith('-W'):
+                ci += 1
+            elif not cv.startswith('-W'):
+                ccmd.append(cv)
+            ci += 1
+        run(ccmd, cwd=cr['directory'])
+        objs.append(c_obj)
+
     # 6) Adreno 650 kernel driver (GpuProbe.cpp + embedded GMU/SQE/ZAP firmware + 26C5035r AGXAccelerator)
+    gpu_built = False
     gmu_fw = next((p for p in (
         Path(os.environ['ELISH_GMU_FIRMWARE']) if os.environ.get('ELISH_GMU_FIRMWARE') else None,
         ROOT / '.cache/firmware/gpu/a650_gmu.bin',
@@ -728,6 +754,7 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     ) if p and p.is_file()), None)
     gpu_src = kit_dir / 'GpuProbe.cpp'
     if gmu_fw and sqe_fw and zap_fw and gpu_src.is_file():
+        gpu_built = True
         adreno_dir = next((p for p in (
             Path(os.environ['ELISH_ADRENO650_DIR']) if os.environ.get('ELISH_ADRENO650_DIR') else None,
             ROOT / 'drivers/Adreno650',
@@ -752,30 +779,6 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
         src_hashes[src_key(gpu_src)] = sha(gpu_src)
 
         # Embed firmware images into C objects using XNU's C compile recipe
-        c_recipe_path = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json'
-        require(c_recipe_path.is_file(), f'missing C compile recipe: {c_recipe_path}')
-        cr = json.loads(c_recipe_path.read_text().strip().rstrip(','))
-
-        def cc_embed(c_src: Path, c_obj: Path):
-            ccmd = []
-            cargs = cr['arguments']
-            ci = 0
-            while ci < len(cargs):
-                cv = cargs[ci]
-                if cv == cr['file']:
-                    ccmd.append(str(c_src))
-                elif cv in ('-o', '-MF', '-MT', '-MJ'):
-                    if cv == '-o':
-                        ccmd += ['-o', str(c_obj)]
-                    ci += 1
-                elif cv == '-Xclang' and ci + 1 < len(cargs) and cargs[ci + 1].startswith('-W'):
-                    ci += 1
-                elif not cv.startswith('-W'):
-                    ccmd.append(cv)
-                ci += 1
-            run(ccmd, cwd=cr['directory'])
-            objs.append(c_obj)
-
         for sym_prefix, fw_path, stem in (
             ('native_gpu_gmu_firmware', gmu_fw, 'GmuFirmware'),
             ('native_gpu_sqe_firmware', sqe_fw, 'SqeFirmware'),
@@ -907,7 +910,9 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
     ) if p and (p / 'GeniSpi.c').is_file() and (p / 'GeniSpi.h').is_file()), None)
     hid_src = kit_dir / 'ElishMacHidInput.cpp'
     touch_hw = kit_dir / 'elish-hw/touch'
+    touch_built = False
     if touch_fw and touch_refs and geni_dir and hid_src.is_file() and (touch_hw / 'board.patch').is_file():
+        touch_built = True
         require('com.apple.iokit.IOHIDFamily' in kc_ents, 'missing IOHIDFamily in 26C5035r kernelcache')
         require(sha(touch_fw) == '33d2e0a9217df7e898a96728631f3b6decd85ddb7d4112b38b9d7d6d162d6938',
                 f'Unexpected NT36523 firmware SHA-256: {sha(touch_fw)}')
@@ -1188,6 +1193,42 @@ extern "C" OSObject *native_legacy_default_surface_create(OSObject *root,uint32_
         objs.append(cpufreq_o)
         src_hashes[src_key(cpufreq_src)] = sha(cpufreq_src)
         print('PASS: 26C5035r elish ElishCpuFreq (EPSS DVFS + TSENS thermal guard) staged')
+
+    # 10) Weak defaults for optional modules skipped by the kernel-only CI fallback.
+    # BootRamoops.c / LegacyDisplayProbe.cpp weak_import GPU and touch telemetry, but a
+    # static Mach-O kernel link still requires every weak_import to resolve. These weak
+    # definitions are overridden by the strong ones whenever the real module is linked.
+    weak_lines = [
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent\n',
+        '#include <stdint.h>\n',
+        '#define W __attribute__((weak))\n',
+    ]
+    if not gpu_built:
+        weak_lines.append(
+            'W void native_gpu_probe(void) {}\n'
+            'W char native_gpu_rows[31][120];\n'
+            'W volatile unsigned native_gpu_changes = 0;\n'
+            'W volatile unsigned native_gpu_step = 0;\n'
+        )
+    if not touch_built:
+        weak_lines.append(
+            'W void native_touch_probe(void) {}\n'
+            'W void native_buttons_probe(void) {}\n'
+            'W volatile unsigned native_touch_stage_req = 0;\n'
+            'W char native_touch_rows[4][120];\n'
+            'W char native_touch_trace[8][120];\n'
+            'W volatile int native_touch_strokes[16][7];\n'
+            'W volatile unsigned native_touch_stroke_count = 0;\n'
+            'W volatile int native_touch_extent[4];\n'
+            'W char native_buttons_row[120];\n'
+            'W volatile unsigned native_buttons_changes = 0;\n'
+            'W volatile int native_buttons_error = 0;\n'
+            'W volatile uint32_t native_buttons_mask = 0;\n'
+        )
+    weak_c = WORK / 'WeakDefaults.c'
+    weak_c.write_text(''.join(weak_lines))
+    cc_embed(weak_c, WORK / 'WeakDefaults.o')
+    print(f'PASS: optional module weak defaults (gpu_built={gpu_built}, touch_built={touch_built})')
 
     # Archive into build/native-legacy-display/libNativeLegacyDisplay.late.a
     archive = OUT / 'libNativeLegacyDisplay.late.a'
