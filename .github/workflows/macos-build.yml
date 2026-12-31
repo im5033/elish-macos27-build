@@ -189,19 +189,22 @@ jobs:
           mkdir -p "$FW_DIR"
           git clone --depth 1 -b pipa https://github.com/xVanTuring/Adreno650.git "$ADRENO_DIR"
           git clone --depth 1 -b pipa https://github.com/xVanTuring/ArmSmmu4K.git "$SMMU_DIR"
-          gh release download "elish-a650-fw" \
+          echo "ELISH_ADRENO650_DIR=$ADRENO_DIR" >> "$GITHUB_ENV"
+          echo "ELISH_SMMU4K_DIR=$SMMU_DIR" >> "$GITHUB_ENV"
+          if [ -n "${GH_TOKEN:-}" ] && gh release download "elish-a650-fw" \
             -R "$PRIVATE_REPO" \
             -p "a650_gmu.bin" \
             -p "a650_zap.elf" \
             -p "a650_sqe.fw" \
             -D "$FW_DIR" \
-            --clobber
-          shasum -a 256 "$FW_DIR"/*
-          echo "ELISH_ADRENO650_DIR=$ADRENO_DIR" >> "$GITHUB_ENV"
-          echo "ELISH_SMMU4K_DIR=$SMMU_DIR" >> "$GITHUB_ENV"
-          echo "ELISH_GMU_FIRMWARE=$FW_DIR/a650_gmu.bin" >> "$GITHUB_ENV"
-          echo "ELISH_ZAP_FIRMWARE=$FW_DIR/a650_zap.elf" >> "$GITHUB_ENV"
-          echo "ELISH_SQE_FIRMWARE=$FW_DIR/a650_sqe.fw" >> "$GITHUB_ENV"
+            --clobber; then
+            shasum -a 256 "$FW_DIR"/*
+            echo "ELISH_GMU_FIRMWARE=$FW_DIR/a650_gmu.bin" >> "$GITHUB_ENV"
+            echo "ELISH_ZAP_FIRMWARE=$FW_DIR/a650_zap.elf" >> "$GITHUB_ENV"
+            echo "ELISH_SQE_FIRMWARE=$FW_DIR/a650_sqe.fw" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Private a650 firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); building without embedded Adreno firmware. Set PRIVATE_REPO_TOKEN with read access to $PRIVATE_REPO to enable GPU support."
+          fi
 
       - name: Fetch NT36523 touch refs, QcomGeniSpi, and private touch firmware
         env:
@@ -220,15 +223,18 @@ jobs:
           git -C "$TOUCH_REFS/PipaNovatekTouch" init -q
           git -C "$TOUCH_REFS/PipaNovatekTouch" fetch --depth=1 https://github.com/xVanTuring/PipaNovatekTouch.git 0025115b7125b53e582f7c6934bb27610d001647
           git -C "$TOUCH_REFS/PipaNovatekTouch" checkout --detach FETCH_HEAD
-          gh release download "elish-nt36523-fw" \
+          echo "ELISH_TOUCH_REFS=$TOUCH_REFS" >> "$GITHUB_ENV"
+          echo "ELISH_GENISPI_DIR=$GENISPI_DIR" >> "$GITHUB_ENV"
+          if [ -n "${GH_TOKEN:-}" ] && gh release download "elish-nt36523-fw" \
             -R "$PRIVATE_REPO" \
             -p "novatek_nt36523_k81a_fw01.bin" \
             -D "$TFW_DIR" \
-            --clobber
-          shasum -a 256 "$TFW_DIR"/*
-          echo "ELISH_TOUCH_REFS=$TOUCH_REFS" >> "$GITHUB_ENV"
-          echo "ELISH_GENISPI_DIR=$GENISPI_DIR" >> "$GITHUB_ENV"
-          echo "ELISH_TOUCH_FIRMWARE=$TFW_DIR/novatek_nt36523_k81a_fw01.bin" >> "$GITHUB_ENV"
+            --clobber; then
+            shasum -a 256 "$TFW_DIR"/*
+            echo "ELISH_TOUCH_FIRMWARE=$TFW_DIR/novatek_nt36523_k81a_fw01.bin" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Private NT36523 touch firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); building without touch input. Set PRIVATE_REPO_TOKEN with read access to $PRIVATE_REPO to enable touch support."
+          fi
 
       - name: Fetch QcaBluetooth and private QCA6390 radio firmware
         env:
@@ -239,15 +245,18 @@ jobs:
           RFW_DIR="$RUNNER_TEMP/qca6390-fw"
           mkdir -p "$RFW_DIR"
           git clone --depth 1 https://github.com/UniXNU/QcaBluetooth.git "$QBT_DIR"
-          gh release download "elish-qca6390-fw" \
+          echo "ELISH_QCA_BLUETOOTH_DIR=$QBT_DIR" >> "$GITHUB_ENV"
+          if [ -n "${GH_TOKEN:-}" ] && gh release download "elish-qca6390-fw" \
             -R "$PRIVATE_REPO" \
             -p "elish-qca6390-fw.tar.gz" \
             -D "$RUNNER_TEMP" \
-            --clobber
-          tar -xzf "$RUNNER_TEMP/elish-qca6390-fw.tar.gz" -C "$RFW_DIR"
-          ls -lh "$RFW_DIR"
-          echo "ELISH_QCA_BLUETOOTH_DIR=$QBT_DIR" >> "$GITHUB_ENV"
-          echo "ELISH_RADIO_FIRMWARE_DIR=$RFW_DIR" >> "$GITHUB_ENV"
+            --clobber; then
+            tar -xzf "$RUNNER_TEMP/elish-qca6390-fw.tar.gz" -C "$RFW_DIR"
+            ls -lh "$RFW_DIR"
+            echo "ELISH_RADIO_FIRMWARE_DIR=$RFW_DIR" >> "$GITHUB_ENV"
+          else
+            echo "::warning::Private QCA6390 radio firmware unavailable (PRIVATE_REPO_TOKEN missing or release download failed); Bluetooth driver will embed an empty firmware table. Set PRIVATE_REPO_TOKEN with read access to $PRIVATE_REPO to enable Bluetooth radio firmware."
+          fi
 
       - name: Cache Ath12kWifi deps and generated trees
         id: ath12k_cache

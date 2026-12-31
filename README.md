@@ -34,6 +34,7 @@
 - `package/BootRamoops.c` 取 pipa 12-30 通用 bring-up 改進（`msg_busy`、SPMI warm reset、halt/panic → fastboot、PON 診斷、`ramoops-quiet` 顯式覆寫 `pipa-perf`），但保留 elish 預設 quiet off 與 telemetry 週期；未引入 elish pinned 驅動不存在的 pipa 計數器符號。
 - 保留 elish 目前較新或客製的 SwPac、Wi-Fi/Airport、LegacyDisplayProbe、BootWatchdogPolicy、GpuProbe、顯示建置流程與 `board.toml`；pipa-only 驅動未引入。其餘 pipa-lyon 改進列於拼裝紀錄的延後清單。
 - 離線驗證：`scripts/check-elish-macos27.py` 全部離線檢查通過（ADT、SW-PAC Tier 1 指令/容器/rootfs、XNU 190/190、`elish-uefi` 4/4）；rootfs 測試已加入 Windows 無 symlink 權限的相容處理，上層 `elish-uefi` 已補齊 `DXE.inc`。完整編譯仍需 `macos-26` CI 或真 Mac；c11 host tests 在無 clang 的 Windows 為 SKIP。
+- CI（`.github/workflows/macos-build.yml`）：`PRIVATE_REPO_TOKEN` 未設定或私有韌體下載失敗時，GPU／觸控／藍牙韌體下載改為 warning 並繼續，可產出 kernel-only `kernel.macho`（需勾選 `upload_kernel_artifact` 才上傳成 artifact）；完整映像與硬體支援仍需該 token。
 
 ## 已在本机通过的验证
 
